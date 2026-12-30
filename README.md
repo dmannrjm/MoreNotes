@@ -1,7 +1,3 @@
-<<<<<<< HEAD
-# More Notes (Millennium plugin, Starlight `.star`)
-
-=======
 # More Notes (Millennium plugin)
 >>>>>>> a1d9508f550edc046265281e2c8c9b20cf7aade0
 Private notes on **people** and **games**, shown in more places across Steam:
