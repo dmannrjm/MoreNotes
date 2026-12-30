@@ -1,5 +1,9 @@
+<<<<<<< HEAD
 # More Notes (Millennium plugin, Starlight `.star`)
 
+=======
+# More Notes (Millennium plugin)
+>>>>>>> a1d9508f550edc046265281e2c8c9b20cf7aade0
 Private notes on **people** and **games**, shown in more places across Steam:
 
 | Where | How |
@@ -19,6 +23,7 @@ A note about a person is the same note everywhere that person appears; a note ab
 
 ## The note pill
 A small handle docked to an edge or corner of a game page or profile. Collapsed, it is dimmer when the page has no note and brighter with a dot when it has one. Click to expand a box; **Done**, Escape, or clicking elsewhere saves; **Delete** removes the note. Facing (left, right, top or bottom edge, or a corner), offset, shape, size and colour are set in Millennium settings -> More Notes. In a corner every shape except the dot bends to follow the corner. Open pages pick up changes when you switch back to them. Pages with no single game or person (front page, search, wishlist, friend lists) get a note for the page itself; friend lists and wishlists also keep their per-row notes. Login, checkout, cart and account pages are skipped. An optional older inline line under titles can be switched on.
+<<<<<<< HEAD
 
 ## Install (Starlight)
 This is a **Starlight** project: it builds into a single `more-notes.star` file. You need a current Millennium (v3.5.0 or later) and [Bun](https://bun.sh) (v1.4.3 or later).
@@ -59,3 +64,5 @@ Edit `src/`, run `node scripts/generate.mjs`, commit the generated files. Tests 
 
 ## Status
 Only stub/fixture tests have run. The `.star` has **not** been built or tried yet: that needs `bun install` and `bun run build` on a real machine, and real-Steam behaviour (the Starlight Lua backend, the `backend.*` calls, the webview script and the page selectors) still needs checking in Steam. MIT licensed.
+=======
+>>>>>>> a1d9508f550edc046265281e2c8c9b20cf7aade0
