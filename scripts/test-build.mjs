@@ -17,9 +17,9 @@ const version = (toml.match(/^version\s*=\s*"([^"]+)"/m) || [])[1];
 
 // ---- frontend
 let fe = readFileSync(join(root, 'frontend', 'index.tsx'), 'utf8');
-const imp = "import { definePlugin } from 'millennium';";
+const imp = "import { definePlugin, ChromeDevToolsProtocol } from 'millennium';";
 if (!fe.includes(imp)) throw new Error('definePlugin import not found');
-fe = fe.replace(imp, 'const definePlugin = f => f;');
+fe = fe.replace(imp, 'const definePlugin = f => f; const ChromeDevToolsProtocol = window.CHROME_DEV_TOOLS_PROTOCOL_API_BINDING;');
 if (!fe.includes('export default definePlugin(')) throw new Error('default export not found');
 fe = fe.replace('export default definePlugin(', 'const __default = definePlugin(');
 const flag = 'const SHOW_DIAGNOSTICS = false; // @build:diagnostics';

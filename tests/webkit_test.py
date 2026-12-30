@@ -1,6 +1,6 @@
 """Headless Chromium test of webkit/index.js against static fixture pages.
 Fixtures imitate Steam page structure from memory; they do NOT prove the selectors match the live sites."""
-import json, sys
+import json, time, sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -13,6 +13,8 @@ calls = []
 settings = {'pill': False, 'facing': 'right', 'vertical': 50, 'shape': 'pill', 'size': 'medium', 'color': '#1a9fff', 'inline': True, 'iconcolor': 'auto'}
 
 bad_args = []
+reports = []
+fail_get_all = [False]
 
 def backend(fn, raw):
     args = json.loads(raw)
@@ -20,6 +22,8 @@ def backend(fn, raw):
     if any(not isinstance(v, str) for v in args.values()): bad_args.append(fn)
     if args and list(args) != ['json']: bad_args.append(fn + ':not-packed')
     if 'json' in args: args = json.loads(args['json'])
+    if fn == 'get_all' and fail_get_all[0]:
+        return json.dumps({'ok': False, 'error': 'boom_from_backend'})
     if fn == 'get_all':
         return json.dumps({'ok': True, 'notes': store_notes, 'settings': settings})
     if fn == 'get_settings':
@@ -30,6 +34,9 @@ def backend(fn, raw):
             store_notes[args['key']] = {'text': text, 'label': args.get('label', ''), 'updated': 1}
         else:
             store_notes.pop(args['key'], None)
+        return json.dumps({'ok': True})
+    if fn == 'web_report':
+        reports.append(args)
         return json.dumps({'ok': True})
     return json.dumps({'ok': False, 'error': 'unknown_fn'})
 
@@ -97,6 +104,50 @@ with sync_playwright() as p:
     check('delete removes the note', 'app:620' not in store_notes)
     page.click('.morenotes a'); page.keyboard.press('Escape')
     check('Escape cancels editing', page.locator('.morenotes textarea').count() == 0)
+
+    # the script says where it got to: on the page (data-more-notes) and to the backend (web_report), for the settings window
+    check('the page records that the script is ready', page.get_attribute('html', 'data-more-notes') == 'ready')
+    check('the script reported to the backend: ok, host, path and no query text', bool(reports) and reports[-1].get('ok') is True and reports[-1].get('host') == 'store.steampowered.com' and reports[-1].get('path') == '/app/620/Portal_2/' and reports[-1].get('via') == 'backend')
+    fail_get_all[0] = True; before_reports = len(reports)
+    pg_fail = ctx.new_page(); pg_fail.goto('https://store.steampowered.com/app/620/Portal_2/')
+    pg_fail.wait_for_function("(document.documentElement.getAttribute('data-more-notes') || '').startsWith('error')", timeout=4000)
+    check('a failing backend is visible on the page (data-more-notes says error: ...)', 'boom_from_backend' in pg_fail.get_attribute('html', 'data-more-notes'))
+    pg_fail.wait_for_timeout(10500)  # the script retries at 1.5 s, 3 s and 4.5 s before giving up
+    check('a visible notice on the page says the notes could not be loaded, with the reason', 'boom_from_backend' in (pg_fail.locator('#morenotes-problem').inner_text() if pg_fail.locator('#morenotes-problem').count() else ''))
+    check('after the retries the failure is reported to the backend with its reason', len(reports) > before_reports and reports[-1].get('ok') is False and 'boom_from_backend' in reports[-1].get('error', ''))
+    pg_fail.close(); fail_get_all[0] = False
+
+    # a backend that never answers is a failure too (not an endless wait), and the page says so
+    hang = []
+    ctx_h = browser.new_context()
+    ctx_h.expose_function('__hang', lambda fn, raw: (hang.append(fn), time.sleep(30))[1])
+    ctx_h.add_init_script("window.__moreNotesWebTest = { timeout: 150, retry: 50 }; window.Millennium = { callServerMethod: (p, fn, args) => new Promise(() => {}) };")
+    ctx_h.add_init_script(script.split('\n', 1)[1])
+    ctx_h.route('**/*', route)
+    pg_h = ctx_h.new_page(); pg_h.goto('https://store.steampowered.com/app/620/Portal_2/')
+    pg_h.wait_for_selector('#morenotes-problem', timeout=6000)
+    check('a backend that never replies shows the on-page notice (no endless wait)', 'no reply from the backend' in pg_h.locator('#morenotes-problem').inner_text() and (pg_h.get_attribute('html', 'data-more-notes') or '').startswith('error'))
+    pg_h.locator('#morenotes-problem span').click()
+    check('the notice can be dismissed', pg_h.locator('#morenotes-problem').count() == 0)
+    ctx_h.close()
+
+    # a page with no `backend` object at all falls back to the classic Millennium bridge and says so
+    fb_calls = []
+    def fb_backend(fn, raw):
+        args = json.loads(raw); fb_calls.append((fn, args))
+        if fn == 'get_all': return json.dumps({'ok': True, 'notes': {}, 'settings': settings})
+        if fn == 'web_report': reports.append({**json.loads(args['request']), '_fallback': True}); return json.dumps({'ok': True})
+        return json.dumps({'ok': True})
+    ctx_fb = browser.new_context()
+    ctx_fb.expose_function('__fb', fb_backend)
+    ctx_fb.add_init_script("window.Millennium = { callServerMethod: (p, fn, args) => window.__fb(fn, JSON.stringify(args || {})) };")
+    ctx_fb.add_init_script(script.split('\n', 1)[1])  # the test bundle minus its `const backend = ...` line
+    ctx_fb.route('**/*', route)
+    pg_fb = ctx_fb.new_page(); pg_fb.goto('https://store.steampowered.com/app/620/Portal_2/')
+    pg_fb.wait_for_function("document.documentElement.getAttribute('data-more-notes') === 'ready'", timeout=4000)
+    check('without a `backend` object the classic bridge is used and the page still works', any(fn == 'get_all' for fn, _ in fb_calls) and pg_fb.locator('.morenotes').count() == 1)
+    check('and the report says which route it used', reports and reports[-1].get('_fallback') and reports[-1].get('via') == 'Millennium.callServerMethod' and reports[-1].get('ok') is True)
+    ctx_fb.close()
 
     # character counter in the inline editor
     page.click('.morenotes a')
@@ -248,22 +299,15 @@ with sync_playwright() as p:
     pg.click('#morenotes-pill .handle'); pb = pg.locator('#morenotes-pill .panel').bounding_box()
     check('bottom edge: the box opens above the handle', pb['y'] + pb['height'] < b['y'])
     pg.keyboard.press('Escape')
-<<<<<<< HEAD
     for vv in (8, 50, 92):
         look(facing='right', **{**base, 'vertical': vv}); b = handle()
         pg.click('#morenotes-pill .handle'); b2 = handle(); pb = pg.locator('#morenotes-pill .panel').bounding_box(); pg.keyboard.press('Escape')
         check('a page tab does not move when its box opens (offset %d)' % vv, near(b['y'], b2['y']) and near(b['x'], b2['x']) and pb['y'] >= -0.5 and pb['y'] + pb['height'] <= 800.5)
-=======
->>>>>>> e72783ec219df1e2a75546f3b0d03a14e6a1573b
     look(facing='top', **{**base, 'vertical': 20}); b = handle()
     check('top edge: the offset moves the tab along the edge (20% of the width)', near(b['x'] + b['width'] / 2, 256))
     look(facing='top', **{**base, 'vertical': 0}); b = handle()
     pg.click('#morenotes-pill .handle'); pb = pg.locator('#morenotes-pill .panel').bounding_box(); pg.keyboard.press('Escape')
-<<<<<<< HEAD
     check('top edge: at the far end the tab sits flush in the corner and the box stays on screen', near(b['x'], 0) and pb['x'] >= 0)
-=======
-    check('top edge: the offset is held within 8%-92% and the box stays on screen', near(b['x'] + b['width'] / 2, 102.4) and pb['x'] >= 0)
->>>>>>> e72783ec219df1e2a75546f3b0d03a14e6a1573b
     look(facing='bottom', **{**base, 'vertical': 100}); pg.click('#morenotes-pill .handle'); pb = pg.locator('#morenotes-pill .panel').bounding_box(); pg.keyboard.press('Escape')
     check('bottom edge at the far end keeps the box on screen', pb['x'] + pb['width'] <= 1280 and pb['x'] >= 0)
     look(facing='top', **{**base, 'shape': 'tab'}); b = handle()

@@ -138,7 +138,6 @@ with sync_playwright() as p:
     check('dispose removes the button and the tab and stops polling', page.locator('#morenotes-urlbtn').count() == 0 and page.locator('#morenotes-library-dock').count() == 0
           and page.evaluate("__moreNotes.urlbar.timer") == 0 and page.evaluate("__moreNotes.libdock.timer") == 0)
     check('only plain strings were sent to the backend', page.evaluate("window.__bad.length") == 0)
-<<<<<<< HEAD
     # ------------------------------------------------------------------ Library tab inside Steam's content area
     # Layout from the Library DOM dump: OuterFrame > TopBar, ContentFrame (> LocalContentContainer, BrowserWrapper), BottomBarContainer
     LAYOUT = """<html><body style="margin:0"><div class="OuterFrame" style="display:flex;flex-direction:column;height:800px;width:1280px">
@@ -226,8 +225,54 @@ with sync_playwright() as p:
     page2.evaluate("document.querySelector('.LocalContentContainer').style.display = 'flex'"); page2.evaluate("__moreNotes.libdock.tick()")
     check('and comes back when the Library shows again', page2.locator('#morenotes-library-dock .handle').count() == 1)
 
-=======
->>>>>>> e72783ec219df1e2a75546f3b0d03a14e6a1573b
+    # ------------------------------------------------------------------ Steam's minified class names (December 2026 update)
+    HASHED = """<html><body style="margin:0"><div class="q3O-Z2poN58- Maximized" style="display:flex;flex-direction:column;height:800px;width:1280px">
+      <div class="d6lC1DgobB8-" style="height:64px;flex:none">top</div>
+      <div class="%(frame)s" style="position:relative;flex:1;min-height:0">
+        <div class="%(local)s HighPerfMode NarrowWindow" style="display:flex;height:100%%">
+          <div class="vkanknXlxnc- LibraryDisplaySizeMedium" style="display:flex;width:100%%">
+            <div class="%(list)s" style="width:340px;flex:none">list</div>
+            <div class="%(div)s _5MjQ6JiK-t4-" style="width:3px;flex:none;margin:34px 0 20px 0">line</div>
+            <div class="%(main)s ShortRightPanel MediumRightPanel" style="flex:1;margin:34px 0 20px 0">main page</div></div></div>
+        <div class="AG1LMhd36Ls-" style="display:none"><div class="%(bar)s" style="display:none">
+          <div class="g3QfAAQoQkU-"><div class="%(url)s" dir="ltr">https://store.steampowered.com/app/620/</div></div>
+          <div class="extensions-bar-container"><div class="extensions-bar"></div></div></div></div></div>
+      <div style="height:48px;flex:none">bottom</div></div></body></html>"""
+    SEEN = dict(frame='XE0-5ReyAJc-', local='HlxcAb-IEBU-', list='uht8-6ZJUF0-', div='O6-bj2KvXcU-', main='OnJ8dHEJeWk-', bar='_2qaCGzBcyVI-', url='Sp7UnemH-R4-')
+    OTHER = dict(frame='zzFrame1-', local='zzLocal1-', list='zzList1-', div='zzDiv1-', main='zzMain1-', bar='zzBar1-', url='zzUrl1-')
+    LOOKUP = "window.MILLENNIUM_API.findModuleByExport = f => { const m = { ContentFrame: 'zzFrame1-', LocalContentContainer: 'zzLocal1-', LeftListSizableContainer: 'zzList1-', LibraryWindowDivider: 'zzDiv1-', MainPanel: 'zzMain1-', URLBar: 'zzBar1-', URL: 'zzUrl1-' }; for (const k of Object.keys(m)) if (f(m[k], k)) return { [k]: m[k] }; return undefined; }; 0;"
+    for label, names, lookup in (('the minified names seen in the update (fallback list)', SEEN, False), ('names found in Steam\'s CSS-module maps at run time', OTHER, True)):
+        pg = browser.new_page(viewport={'width': 1280, 'height': 800})
+        pg.on('pageerror', lambda e: errors.append(str(e)))
+        pg.set_content(HASHED % names); pg.evaluate(STUBS)
+        if lookup: pg.evaluate(LOOKUP)
+        pg.add_script_tag(content=built)
+        pg.wait_for_function("window.__moreNotes && window.__moreNotes.store.status === 'ready'", timeout=4000)
+        pg.evaluate("__moreNotes.store.saveSettings({ facing: 'left', vertical: 50 })"); pg.evaluate("__moreNotes.libdock.tick()")
+        d = pg.evaluate("(() => { const r = document.querySelector('.' + CSS.escape(%r)).getBoundingClientRect(); return { right: r.right, top: r.top, bottom: r.bottom }; })()" % names['div'])
+        hb = pg.locator('#morenotes-library-dock .handle').bounding_box()
+        check('minified class names (%s): the Library tab is recognised and sits on the divider line' % label, hb is not None and abs(hb['x'] - d['right']) <= 1.5 and 'not recognised' not in pg.evaluate("__moreNotes.libdock.status"))
+        pg.evaluate("__moreNotes.store.saveSettings({ vertical: 0 })"); pg.evaluate("__moreNotes.libdock.tick()")
+        hb = pg.locator('#morenotes-library-dock .handle').bounding_box()
+        mp = pg.evaluate("(() => { const r = document.querySelector('.' + CSS.escape(%r)).getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; })()" % names['main'])
+        check('minified class names (%s): offset 0 is the top corner of the main page' % label, abs(hb['y'] - mp['top']) <= 1.5)
+        pg.evaluate("document.querySelector('.' + CSS.escape(%r)).style.display = 'none'" % names['local']); pg.evaluate("__moreNotes.libdock.tick()")
+        check('minified class names (%s): the tab hides while the Library is not showing' % label, pg.locator('#morenotes-library-dock').count() == 0)
+        pg.evaluate("document.querySelector('.' + CSS.escape(%r)).style.display = 'flex'" % names['local'])
+        pg.evaluate("__moreNotes.store.saveSettings({ facing: 'addressbar' })")
+        pg.evaluate("document.querySelector('.' + CSS.escape(%r)).style.display = 'block'; document.querySelector('.AG1LMhd36Ls-').style.display = 'block'" % names['bar'])
+        pg.evaluate("__moreNotes.urlbar.tick()")
+        check('minified class names (%s): the address-bar button appears' % label, pg.locator('#morenotes-urlbtn').count() == 1 and pg.evaluate("__moreNotes.urlbar.status") == 'showing for app:620')
+        pg.close()
+    # nothing matches at all (a future rename): the tab still shows, at the window edge, and says so
+    pg = browser.new_page(viewport={'width': 1280, 'height': 800})
+    pg.on('pageerror', lambda e: errors.append(str(e)))
+    pg.set_content('<html><body style="margin:0"><div class="aaaa-"><div class="bbbb-">nothing recognisable</div></div></body></html>'); pg.evaluate(STUBS); pg.add_script_tag(content=built)
+    pg.wait_for_function("window.__moreNotes && window.__moreNotes.store.status === 'ready'", timeout=4000)
+    pg.evaluate("__moreNotes.libdock.tick()")
+    check('with no recognisable Steam layout the tab still shows at the window edge and the status says why', pg.locator('#morenotes-library-dock .handle').count() == 1 and 'not recognised' in pg.evaluate("__moreNotes.libdock.status"))
+    pg.close()
+
     check('no page errors' + (' ' + repr(errors[:3]) if errors else ''), not errors)
     page.screenshot(path='/tmp/client_last.png')
     browser.close()

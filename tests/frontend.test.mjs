@@ -67,7 +67,7 @@ const stub = name => { const f = props => React.createElement('div', { ...props,
 
 // ---- fake backend (mirrors the Lua semantics we rely on) -------------------------------------
 const backendNotes = {};
-let backendSettings = { pill: true, facing: 'right', vertical: 50, shape: 'pill', size: 'medium', color: '#1a9fff', inline: false, backup: true, backupdir: '', iconcolor: 'auto', libtab: false, libdock: true };
+let backendSettings = { pill: true, facing: 'right', vertical: 50, shape: 'pill', size: 'medium', color: '#1a9fff', inline: false, backup: true, backupdir: '', iconcolor: 'auto', libtab: false, libdock: true, pagebridge: true };
 let backupInfoReply = { ok: true, enabled: true, dir: 'C:/Users/me/Documents/MoreNotes', saved_at: 1760700000, count: 3, error: '', restored_from: '', default_dir: 'C:/Users/me/Documents/MoreNotes', default_file: 'C:/Users/me/Documents/MoreNotes/MoreNotes_notes.json', snap_dir: 'C:/Users/me/Documents/MoreNotes' };
 let restoreReply = { ok: true, count: 2, from: 'x' };
 let acceptDir = true;
@@ -376,11 +376,7 @@ await test('offset slider is centred on 0, writes once, and moves the tab (negat
   const before = settingsCalls().length;
   const offset = () => sliderByLabel('Up/down offset (all tabs)');
   assert.equal(offset().props.value, 0);
-<<<<<<< HEAD
   assert.equal(offset().props.min, -50); assert.equal(offset().props.max, 50);
-=======
-  assert.equal(offset().props.min, -42); assert.equal(offset().props.max, 42);
->>>>>>> e72783ec219df1e2a75546f3b0d03a14e6a1573b
   for (const v of [-10, -20, -33]) { offset().props.onChange(v); rerender(); }
   await wait(450);
   assert.equal(settingsCalls().length, before + 1);
@@ -667,7 +663,6 @@ await test('a path ending in .json is sent as the backup file, anything else as 
   assert.deepEqual([sent.backupfile, sent.backupdir], ['', 'D:\\Backups\\Folder']);
 });
 
-<<<<<<< HEAD
 await test('the path input accepts a folder too and shows where the copy will be saved', async () => {
   const f = () => fields().find(f => String(f.props.placeholder).startsWith('Default file path'));
   assert.match(f().props.placeholder, /or folder path \(C:\/Users\/me\/Documents\/MoreNotes\)/);
@@ -678,8 +673,6 @@ await test('the path input accepts a folder too and shows where the copy will be
   assert.match(textOf(tree), /E:\/x\/my\.json/);
 });
 
-=======
->>>>>>> e72783ec219df1e2a75546f3b0d03a14e6a1573b
 await test('a separate backup folder is only sent when Use this backup folder is pressed', async () => {
   const before = settingsCalls().length;
   const f = () => fields().find(f => String(f.props.placeholder).startsWith('Default backup folder path'));
@@ -754,7 +747,7 @@ await test('invalid values from the backend are ignored on load', async () => {
   backendSettings = { pill: 'yes', facing: 'sideways', side: 'top', vertical: 'abc', shape: 'star', size: 'huge', color: 'red', inline: 1, iconcolor: 'rainbow', libtab: 'no', libdock: 'maybe' };
   await window.__moreNotes.store.load();
   const st = window.__moreNotes.store.settings;
-  assert.equal(JSON.stringify(st), JSON.stringify({ pill: true, facing: 'right', vertical: 50, shape: 'pill', size: 'medium', color: '#1a9fff', inline: false, backup: true, backupdir: '', backupfile: '', snapdir: '', iconcolor: 'auto', libtab: false, libdock: true }));
+  assert.equal(JSON.stringify(st), JSON.stringify({ pill: true, facing: 'right', vertical: 50, shape: 'pill', size: 'medium', color: '#1a9fff', inline: false, backup: true, backupdir: '', backupfile: '', snapdir: '', iconcolor: 'auto', libtab: false, libdock: true, pagebridge: true }));
 });
 
 await test('settings write failure shows a message', async () => {
@@ -852,15 +845,9 @@ await test('re-running main disposes the previous instance', async () => {
   assert.equal(stopped, 1);
 });
 
-<<<<<<< HEAD
 await test('the shipped setting hides the diagnostics panel; the test build shows it', async () => {
   const { execFileSync } = await import('node:child_process');
   execFileSync('node', [join(root, 'scripts', 'test-build.mjs'), '--release', '--out', '/tmp/morenotes-release'], { stdio: 'pipe' });
-=======
-await test('the release build hides the diagnostics panel; the dev build shows it', async () => {
-  const { execFileSync } = await import('node:child_process');
-  execFileSync('node', [join(root, 'scripts', 'build.mjs'), '--release', '--out', '/tmp/morenotes-release'], { stdio: 'pipe' });
->>>>>>> e72783ec219df1e2a75546f3b0d03a14e6a1573b
   const releaseCode = readFileSync('/tmp/morenotes-release/index.js', 'utf8');
   assert.match(releaseCode, /const SHOW_DIAGNOSTICS = false;/);
   assert.match(built, /const SHOW_DIAGNOSTICS = true;/);
@@ -874,12 +861,18 @@ await test('the release build hides the diagnostics panel; the dev build shows i
   const t3 = expand(panel3.content, 'rel');
   assert.doesNotMatch(textOf(t3), /Collect friends\/chat diagnostics/);
   assert.match(textOf(t3), /Notes file/);
+  for (const label of [/Page bridge status/, /Store, community and profile pages/, /Game page tab status/]) assert.doesNotMatch(textOf(t3), label, 'troubleshooting status lines are hidden in the shipped build');
+  assert.doesNotMatch(textOf(t3), /Page bridge for store and community pages/, 'the page bridge switch and its label are hidden in the shipped build');
+  assert.equal(win3.__moreNotes.store.settings.pagebridge, true, 'and the bridge stays on by default');
   win3.__moreNotes.diag.start();
   assert.equal(win3.__moreNotes.diag.on, false, 'diagnostics cannot be switched on in the release build');
   win3.__moreNotes.dispose();
   // and the dev build does show it
   hookIndex = 0; currentPath = 'dev';
   assert.match(textOf(expand(panel.content, 'dev')), /Collect friends\/chat diagnostics/);
+  assert.match(textOf(expand(panel.content, 'dev')), /Page bridge status/);
+  assert.match(textOf(expand(panel.content, 'dev')), /Page bridge for store and community pages/);
+  assert.match(textOf(expand(panel.content, 'dev')), /Store, community and profile pages/);
 });
 
 console.log(`\n${passed} tests passed (stubs only; not verified inside real Steam).`);

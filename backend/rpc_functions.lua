@@ -254,7 +254,7 @@ local function safe_path(p)
 end
 
 -- Appearance + backup settings.
-local DEFAULTS = { pill = true, facing = "right", vertical = 50, shape = "pill", size = "medium", color = "#1a9fff", inline = false, backup = true, backupdir = "", backupfile = "", snapdir = "", iconcolor = "auto", libtab = false, libdock = true }
+local DEFAULTS = { pill = true, facing = "right", vertical = 50, shape = "pill", size = "medium", color = "#1a9fff", inline = false, backup = true, backupdir = "", backupfile = "", snapdir = "", iconcolor = "auto", libtab = false, libdock = true, pagebridge = true }
 local ENUMS = {
   facing = { left = true, right = true, top = true, bottom = true, topleft = true, topright = true, bottomleft = true, bottomright = true, addressbar = true },
   shape = { pill = true, circle = true, square = true, tab = true },
@@ -281,6 +281,8 @@ local function apply_settings(a)
   if b ~= nil then settings.backup = b end
   b = as_bool(a.libtab)
   if b ~= nil then settings.libtab = b end
+  b = as_bool(a.pagebridge)
+  if b ~= nil then settings.pagebridge = b end
   b = as_bool(a.libdock)
   if b ~= nil then settings.libdock = b end
   for k, allowed in pairs(ENUMS) do
@@ -794,7 +796,29 @@ end
 ---@return string
 function get_info()
   ensure_loaded()
-  return encode({ ok = true, path = NOTES_PATH, count = count_notes(), root = root or "" })
+  return encode({ ok = true, path = NOTES_PATH, count = count_notes(), root = root or "", web = web_state })
+end
+
+-- What the store/community script last reported (kept in memory only; shown in the settings window so a script that
+-- never runs, or cannot reach this backend, is visible instead of silent).
+web_state = nil
+
+---@ffi
+--- Called by the store/community script after it tried to load the notes (request: JSON {ok, error, host, path, via}).
+---@param request string
+---@return string
+function web_report(request)
+  local a = parse_args(request)
+  local function text(v, n) return type(v) == "string" and v:sub(1, n) or "" end
+  web_state = {
+    at = os.time(),
+    ok = a.ok == true,
+    host = text(a.host, 60),
+    path = text(a.path, 100):gsub("[?#].*$", ""),
+    error = text(a.error, 160),
+    via = text(a.via, 40),
+  }
+  return encode({ ok = true })
 end
 
 ---@ffi

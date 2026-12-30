@@ -30,14 +30,23 @@ check('frontend/index.tsx and webview/preload.ts are in sync with src/', sync.re
 
 fe, web = read('frontend/index.tsx'), read('webview/preload.ts')
 check('generated files start with // @ts-nocheck', fe.startswith('// @ts-nocheck') and web.startswith('// @ts-nocheck'))
-check("frontend uses definePlugin from 'millennium' as its default export", "import { definePlugin } from 'millennium';" in fe and 'export default definePlugin(' in fe)
+check("frontend uses definePlugin from 'millennium' as its default export", "import { definePlugin, ChromeDevToolsProtocol } from 'millennium';" in fe and 'export default definePlugin(' in fe)
 check('webview exports default async function main()', 'export default async function main()' in web)
 for name, text in (('frontend', fe), ('webview', web)):
     code = re.sub(r'//[^\n]*', '', text)
     check('%s never defines its own `backend` or `frontend` (it would shadow Steam\'s object)' % name,
           not re.search(r'\b(function|const|let|var|class)\s+(backend|frontend)\b', code) and not re.search(r'\b(backend|frontend)\s*=[^=]', code))
-    check('%s has no classic Millennium.callServerMethod' % name, 'callServerMethod' not in code)
+    if name == 'frontend':
+        check('frontend has no classic Millennium.callServerMethod', 'callServerMethod' not in code)
+    else:
+        check('the webview uses callServerMethod only as the fallback when the backend call itself throws (no `typeof backend` guard)', 1 <= code.count('callServerMethod') <= 3 and "typeof backend" not in code and 'ReferenceError' in code)
     check('%s calls the backend only as literal backend.<fn>(...)' % name, not re.search(r'\bbackend\s*\[', code))
+
+check('the frontend carries the page-bridge script (PAGE_SCRIPT) with the queue instead of backend calls', 'const PAGE_SCRIPT = ' in fe and '__moreNotesTake' in fe and '__moreNotesReply' in fe)
+page_script = re.search(r'const PAGE_SCRIPT = (".*");\n', fe).group(1)
+ps_code = re.sub(r'//[^\n]*', '', json.loads(page_script))
+check('PAGE_SCRIPT never calls backend.<fn> (it has no such object in a page)', not re.search(r'\bbackend\s*\.', ps_code) and 'Millennium' not in ps_code)
+check("the frontend imports ChromeDevToolsProtocol from 'millennium' (the documented way) and keeps the window global only as a fallback", "import { definePlugin, ChromeDevToolsProtocol } from 'millennium';" in fe and 'window.CHROME_DEV_TOOLS_PROTOCOL_API_BINDING' in fe)
 
 lua = read('backend/rpc_functions.lua')
 ffi_funcs = re.findall(r'---@ffi\n(?:---[^\n]*\n)*?function (\w+)\(', lua)

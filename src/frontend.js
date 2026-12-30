@@ -1,7 +1,7 @@
 // More Notes frontend source (Starlight). scripts/generate.mjs wraps this into frontend/index.tsx, which provides the
 // `React` and `API` names. Plain JavaScript on purpose (no JSX), so it ports and tests the same everywhere.
 const PLUGIN = 'MoreNotes';
-const VERSION = '3.0.0';
+const VERSION = '3.9.0';
 const SHOW_DIAGNOSTICS = false; // @build:diagnostics
 const h = React.createElement;
 
@@ -38,6 +38,7 @@ async function callBackend(fn, args) {
       case 'set_note': reply = await backend.set_note(request); break;
       case 'delete_note': reply = await backend.delete_note(request); break;
       case 'get_info': reply = await backend.get_info(); break;
+      case 'web_report': reply = await backend.web_report(request); break; // only for the page bridge: the webview script calls it itself
       case 'backup_info': reply = await backend.backup_info(); break;
       case 'backup_now': reply = await backend.backup_now(); break;
       case 'restore_backup': reply = await backend.restore_backup(request); break;
@@ -53,7 +54,7 @@ const MAX_NOTE = 4000; // characters; the backend enforces the same limit
 const cpLen = s => Array.from(String(s || '')).length; // code points, so an emoji counts once like the backend counts it
 const clampNote = s => { const a = Array.from(String(s || '')); return a.length > MAX_NOTE ? a.slice(0, MAX_NOTE).join('') : String(s || ''); };
 
-const DEFAULT_SETTINGS = { pill: true, facing: 'right', vertical: 50, shape: 'pill', size: 'medium', color: '#1a9fff', inline: false, backup: true, backupdir: '', backupfile: '', snapdir: '', iconcolor: 'auto', libtab: false, libdock: true };
+const DEFAULT_SETTINGS = { pill: true, facing: 'right', vertical: 50, shape: 'pill', size: 'medium', color: '#1a9fff', inline: false, backup: true, backupdir: '', backupfile: '', snapdir: '', iconcolor: 'auto', libtab: false, libdock: true, pagebridge: true };
 const ENUM_VALUES = { facing: ['left', 'right', 'top', 'bottom', 'topleft', 'topright', 'bottomleft', 'bottomright', 'addressbar'], shape: ['pill', 'circle', 'square', 'tab'], size: ['small', 'medium', 'large'], iconcolor: ['auto', 'light', 'dark'] };
 
 function mergeSettings(base, incoming) {
@@ -63,6 +64,7 @@ function mergeSettings(base, incoming) {
   if (typeof incoming.inline === 'boolean') out.inline = incoming.inline;
   if (typeof incoming.backup === 'boolean') out.backup = incoming.backup;
   if (typeof incoming.libtab === 'boolean') out.libtab = incoming.libtab;
+  if (typeof incoming.pagebridge === 'boolean') out.pagebridge = incoming.pagebridge;
   if (typeof incoming.libdock === 'boolean') out.libdock = incoming.libdock;
   if (typeof incoming.backupdir === 'string') out.backupdir = incoming.backupdir.slice(0, 240);
   if (typeof incoming.backupfile === 'string') out.backupfile = incoming.backupfile.slice(0, 240);
@@ -321,6 +323,187 @@ function openEditor(noteKey, label, event) {
 // ---------------------------------------------------------------------------
 /* @shared:dock */
 
+// ---------------------------------------------------------------------------
+// Steam's own class names
+// ---------------------------------------------------------------------------
+// Since Steam's December 2026 client update (an internal build-tool change) almost every class name in the client is
+// minified: `ContentFrame` is now something like `XE0-5ReyAJc-`. Steam's CSS-module maps still pair each readable name with
+// its minified one, so the name is looked up there at run time (and cached). The minified names seen in a Library DOM dump
+// of that update are kept as a fallback (the URL-bar ones are inferred from the structure), and the readable name comes last
+// for older Steam versions.
+const STEAM_CLASS_SEEN = {
+  ContentFrame: 'XE0-5ReyAJc-',
+  LocalContentContainer: 'HlxcAb-IEBU-',
+  LeftListSizableContainer: 'uht8-6ZJUF0-',
+  LibraryWindowDivider: 'O6-bj2KvXcU-',
+  MainPanel: 'OnJ8dHEJeWk-',
+  URLBar: '_2qaCGzBcyVI-',
+  URL: 'Sp7UnemH-R4-',
+};
+const classLookup = {};
+
+function steamClassNames(name) {
+  let entry = classLookup[name];
+  if (!entry || (entry.value === null && Date.now() - entry.at > 30000)) {
+    let value = null;
+    try {
+      const mod = API.findModuleByExport((v, n) => n === name && typeof v === 'string');
+      if (mod && typeof mod[name] === 'string' && mod[name].trim()) value = mod[name].trim();
+    } catch (e) { value = null; }
+    entry = classLookup[name] = { value, at: Date.now() };
+  }
+  const out = [];
+  if (entry.value) out.push(entry.value);
+  if (STEAM_CLASS_SEEN[name] && !out.includes(STEAM_CLASS_SEEN[name])) out.push(STEAM_CLASS_SEEN[name]);
+  out.push(name);
+  return out;
+}
+
+function classSelector(doc, cls) {
+  const esc = c => {
+    try { const css = doc.defaultView && doc.defaultView.CSS; if (css && css.escape) return css.escape(c); } catch (e) { /* use the fallback */ }
+    return c.replace(/^(\d)/, '\\3$1 ').replace(/[^\w\u00A0-\uFFFF-]/g, '\\$&');
+  };
+  return String(cls).split(/\s+/).filter(Boolean).map(c => '.' + esc(c)).join('');
+}
+
+// Finds an element of Steam's UI by its readable class name, whatever the class is called in this Steam version.
+function steamEl(doc, name, root) {
+  const from = root || doc;
+  for (const cls of steamClassNames(name)) {
+    try {
+      const el = from.querySelector(classSelector(doc, cls));
+      if (el) return el;
+    } catch (e) { /* a class this document cannot select: try the next */ }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Page bridge: store, community and profile pages
+// ---------------------------------------------------------------------------
+// Millennium is supposed to load webview/preload.ts into those pages itself. When it does not (nothing is attached on the
+// page), this puts the same script there from the plugin's frontend through the Chrome DevTools Protocol, and answers the
+// script's backend requests: the page queues them, and this collects them, calls the backend and hands the answers back.
+// The script is PAGE_SCRIPT (generated from src/webview.js). It marks the page (data-more-notes) and guards against running
+// twice, so the page bridge and Millennium's own loader can never both run it.
+const PAGE_URL = /^https:\/\/(store\.steampowered\.com|steamcommunity\.com)\//;
+const BRIDGE_FUNCTIONS = { get_all: true, get_settings: true, set_note: true, web_report: true };
+const PROBE = "(document.documentElement && document.documentElement.getAttribute('data-more-notes')) || ''";
+
+function unwrapCdp(r) {
+  let v = r;
+  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return {}; } }
+  if (v && typeof v === 'object' && 'id' in v && v.result && typeof v.result === 'object') v = v.result;
+  return v && typeof v === 'object' ? v : {};
+}
+
+const pageBridge = {
+  started: false,
+  timer: 0,
+  busy: false,
+  ticks: 0,
+  sessions: {}, // targetId -> { sessionId, url }
+  placed: 0,    // pages this bridge put the script into
+  state: 'off',
+  describe() { return this.state; },
+  setState(text) { if (text !== this.state) { this.state = text; store.emit(); } },
+  // The documented way is `import { ChromeDevToolsProtocol } from 'millennium'` (frontend/index.tsx does that). The window global
+  // is only a fallback: it exists only if some plugin has loaded Millennium's client library, which this one does not.
+  cdp() {
+    try {
+      if (typeof ChromeDevToolsProtocol !== 'undefined' && ChromeDevToolsProtocol) return ChromeDevToolsProtocol;
+      return window.CHROME_DEV_TOOLS_PROTOCOL_API_BINDING || null;
+    } catch (e) { return null; }
+  },
+  async send(method, params, sessionId) {
+    const cdp = this.cdp();
+    if (!cdp || typeof cdp.send !== 'function') throw new Error('Millennium does not expose the Chrome DevTools Protocol to this plugin (ChromeDevToolsProtocol from millennium is empty)');
+    return unwrapCdp(await cdp.send(method, params || {}, sessionId));
+  },
+  async evalIn(sessionId, expression) {
+    const r = await this.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
+    if (r.exceptionDetails) throw new Error((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text || 'page script error');
+    return r.result ? r.result.value : undefined;
+  },
+  async drop(targetId) {
+    const entry = this.sessions[targetId];
+    delete this.sessions[targetId];
+    if (entry) { try { await this.send('Target.detachFromTarget', { sessionId: entry.sessionId }); } catch (e) { /* already gone */ } }
+  },
+  async scan() {
+    const found = await this.send('Target.getTargets');
+    const wanted = (found.targetInfos || []).filter(t => t && t.type === 'page' && PAGE_URL.test(String(t.url || '')));
+    const ids = new Set(wanted.map(t => t.targetId));
+    for (const id of Object.keys(this.sessions)) if (!ids.has(id)) await this.drop(id);
+    for (const t of wanted) {
+      let entry = this.sessions[t.targetId];
+      if (!entry) {
+        const attached = await this.send('Target.attachToTarget', { targetId: t.targetId, flatten: true });
+        if (!attached.sessionId) continue;
+        entry = this.sessions[t.targetId] = { sessionId: attached.sessionId, url: t.url };
+      }
+      entry.url = t.url;
+      let marker;
+      try { marker = await this.evalIn(entry.sessionId, PROBE); } catch (e) { await this.drop(t.targetId); continue; }
+      // '' = nothing ran here; 'loaded' = Millennium loaded the file but has not (or never) called main(). In both cases place
+      // the script: if main() does run later it finds the guard and leaves.
+      if (!marker || marker === 'loaded') {
+        try { await this.evalIn(entry.sessionId, PAGE_SCRIPT); this.placed++; } catch (e) { await this.drop(t.targetId); }
+      }
+    }
+  },
+  async drain() {
+    for (const id of Object.keys(this.sessions)) {
+      const entry = this.sessions[id];
+      let queue;
+      try { queue = JSON.parse((await this.evalIn(entry.sessionId, "window.__moreNotesTake ? window.__moreNotesTake() : '[]'")) || '[]'); }
+      catch (e) { await this.drop(id); continue; }
+      for (const req of (Array.isArray(queue) ? queue : []).slice(0, 20)) {
+        if (!req || typeof req.id !== 'number' || !BRIDGE_FUNCTIONS[req.fn] || typeof req.request !== 'string' || req.request.length > 100000) continue;
+        const reply = await callBackend(req.fn, req.request ? { json: req.request } : {});
+        try { await this.evalIn(entry.sessionId, `window.__moreNotesReply(${req.id}, true, ${JSON.stringify(JSON.stringify(reply))})`); }
+        catch (e) { await this.drop(id); break; }
+      }
+    }
+  },
+  async tick() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      this.ticks++;
+      if (!store.settings.pagebridge) {
+        for (const id of Object.keys(this.sessions)) await this.drop(id);
+        this.setState('off');
+        return;
+      }
+      if (this.ticks % 6 === 1) await this.scan(); // about every 1.5 s: find pages and place the script
+      await this.drain();                           // every 250 ms: answer the pages' requests
+      const n = Object.keys(this.sessions).length;
+      this.setState(n ? `watching ${n} store/community page${n === 1 ? '' : 's'}; script placed ${this.placed} time${this.placed === 1 ? '' : 's'} so far` : 'watching; no store, community or profile page is open');
+    } catch (e) {
+      this.setState('error: ' + String((e && e.message) || e).slice(0, 140));
+    } finally { this.busy = false; }
+  },
+  start() { if (this.started) return; this.started = true; this.timer = setInterval(() => { this.tick(); }, 250); },
+  stop() {
+    this.started = false;
+    if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+    for (const id of Object.keys(this.sessions)) this.drop(id);
+  },
+};
+
+// What the store/community script last reported to the backend (see web_report in the Lua backend).
+function webStatusText(info) {
+  if (!info) return 'Checking…';
+  const w = info.web;
+  if (!w || typeof w !== 'object') return 'No store, community or profile page has reported in since Steam started. Open one, then reopen this window. If it stays like this, either the page script is not being loaded (nothing appears on the page) or it cannot reach the backend (a red notice appears at the bottom right of the page).';
+  const ago = Math.max(0, Math.round(Date.now() / 1000 - (Number(w.at) || 0)));
+  const when = ago < 90 ? `${ago}s ago` : ago < 5400 ? `${Math.round(ago / 60)} min ago` : `${Math.round(ago / 3600)} h ago`;
+  const where = `${w.host || '?'}${w.path || ''}`;
+  return w.ok ? `Last attached ${when} on ${where}: notes loaded${w.via ? ' (via ' + w.via + ')' : ''}.` : `Last attached ${when} on ${where}, but the notes could not be loaded: ${w.error || 'unknown error'}${w.via ? ' (via ' + w.via + ')' : ''}.`;
+}
+
 function mainWindowDoc() {
   try {
     const p = window.g_PopupManager && window.g_PopupManager.GetExistingPopup && window.g_PopupManager.GetExistingPopup('SP Desktop_uid0');
@@ -338,7 +521,7 @@ function libraryInsets(doc) {
   const none = { top: 0, right: 0, bottom: 0, left: 0 };
   try {
     const win = doc.defaultView;
-    const frame = doc.querySelector('.ContentFrame');
+    const frame = steamEl(doc, 'ContentFrame');
     if (!win || !frame || !frame.getBoundingClientRect) return none;
     const r = frame.getBoundingClientRect();
     const W = win.innerWidth, H = win.innerHeight;
@@ -347,14 +530,14 @@ function libraryInsets(doc) {
     let top = r.top, bottom = H - r.bottom, left = r.left, flushLeft = false;
     // The Library's own edge is the divider between the game list and the main page (LibraryWindowDivider): the tab
     // follows that line, left edge and top/bottom ends, rather than the window edge or the game list's box.
-    const div = doc.querySelector('.LibraryWindowDivider');
+    const div = steamEl(doc, 'LibraryWindowDivider');
     const d = div && div.getBoundingClientRect ? div.getBoundingClientRect() : null;
     const hasDiv = !!(d && d.height > 50 && d.right > left && d.left < W / 2);
     if (hasDiv) {
       left = d.right; flushLeft = true;
     } else {
       // No divider (older Steam, or hidden): fall back to the right edge of the game list.
-      const list = doc.querySelector('.LeftListSizableContainer');
+      const list = steamEl(doc, 'LeftListSizableContainer');
       if (list && list.getBoundingClientRect) {
         const lr = list.getBoundingClientRect();
         if (lr.width > 0 && lr.right > left && lr.left < W / 2) left = lr.right;
@@ -363,7 +546,7 @@ function libraryInsets(doc) {
     // Up and down: the length of the main page itself. Themes restyle the divider (it can become a short grab bar), so
     // the main panel's height is used when there is one. Only a divider that spans most of the content area is trusted
     // as a fallback; otherwise the content area itself.
-    const main = doc.querySelector('.MainPanel');
+    const main = steamEl(doc, 'MainPanel');
     const m = main && main.getBoundingClientRect ? main.getBoundingClientRect() : null;
     if (m && m.height > 150 && m.width > 150) {
       top = Math.max(top, m.top);
@@ -389,10 +572,10 @@ const libdock = {
       if (!doc) { this.drop(); return this.setStatus('main window not found'); }
       if (!st.libdock || !st.pill) { this.drop(); return this.setStatus('turned off'); }
       if (st.facing === 'addressbar') { this.drop(); return this.setStatus('hidden: the address bar option is selected'); }
-      const bar = doc.querySelector('.URLBar');
+      const bar = steamEl(doc, 'URLBar');
       if (bar && bar.getBoundingClientRect && bar.getBoundingClientRect().width > 0) { this.drop(); return this.setStatus('hidden: a web page is showing (it has its own tab)'); }
       // The Library is not on screen (a Millennium or Steam settings window, or another view, is covering it).
-      const lib = doc.querySelector('.LocalContentContainer');
+      const lib = steamEl(doc, 'LocalContentContainer');
       if (lib && lib.getBoundingClientRect && lib.getBoundingClientRect().width <= 0) { this.drop(); return this.setStatus('hidden: the Library is not showing'); }
       if (!this.dock || this.doc !== doc) {
         this.drop();
@@ -406,7 +589,7 @@ const libdock = {
         });
       }
       this.dock.show({ key: 'page:library', label: 'Library' });
-      this.setStatus('showing');
+      this.setStatus(steamEl(doc, 'ContentFrame') ? 'showing' : 'showing at the window edge (Steam\'s Library layout was not recognised)');
     } catch (e) { this.setStatus('error: ' + String((e && e.message) || e).slice(0, 80)); }
   },
   start() {
@@ -478,9 +661,9 @@ const urlbar = {
       const doc = mainWindowDoc();
       if (!doc) { this.remove(); this.subject = null; return this.setStatus('main window not found'); }
       if (st.facing !== 'addressbar' || !st.pill) { this.remove(); this.subject = null; return this.setStatus('not selected'); }
-      const bar = doc.querySelector('.URLBar');
+      const bar = steamEl(doc, 'URLBar');
       if (!bar) { this.remove(); this.subject = null; return this.setStatus('address bar not found (not on a web page?)'); }
-      const urlEl = doc.querySelector('.URLBar .URL');
+      const urlEl = steamEl(doc, 'URL', bar);
       const text = urlEl ? urlEl.textContent : '';
       this.subject = this.parse(text);
       if (!this.subject) { this.remove(); return this.setStatus('no note button for this address' + (text ? ` (${String(text).slice(0, 60)})` : '')); }
@@ -515,6 +698,7 @@ const jsxHooks = {
   patches: new Map(),
   runtime: null,
   watchdog: 0,
+  state: 'not started', // shown in settings so a missing hook is visible
   add(id, fn) { this.handlers.set(id, fn); this.ensure(); },
   remove(id) { this.handlers.delete(id); if (!this.handlers.size) this.teardown(); },
   dispatch(args) {
@@ -524,9 +708,9 @@ const jsxHooks = {
   },
   ensure() {
     if (this.watchdog) return true;
-    if (typeof API.findModuleByExport !== 'function' || typeof API.beforePatch !== 'function') { console.warn(`[${PLUGIN}] patch helpers unavailable`); return false; }
+    if (typeof API.findModuleByExport !== 'function' || typeof API.beforePatch !== 'function') { console.warn(`[${PLUGIN}] patch helpers unavailable`); this.state = 'Millennium\'s patch helpers are unavailable'; store.emit(); return false; }
     this.runtime = API.findModuleByExport((value, name) => (name === 'jsx' || name === 'jsxs') && typeof value === 'function');
-    if (!this.runtime) { console.warn(`[${PLUGIN}] jsx runtime not found`); return false; }
+    if (!this.runtime) { console.warn(`[${PLUGIN}] jsx runtime not found`); this.state = 'Steam\'s React JSX runtime was not found (its scripts may have changed)'; store.emit(); return false; }
     const patch = name => {
       const entry = this.patches.get(name) || {};
       entry.last = this.runtime[name];
@@ -534,6 +718,7 @@ const jsxHooks = {
       this.patches.set(name, entry);
     };
     patch('jsx'); patch('jsxs');
+    this.state = 'hooked'; store.emit();
     // another plugin or a Steam update can swap the function back; patch again when that happens
     this.watchdog = setInterval(() => {
       for (const name of ['jsx', 'jsxs']) {
@@ -592,6 +777,13 @@ function NotesTab(props) {
 
 const libtab = {
   started: false,
+  added: false,
+  describe() {
+    if (!store.settings.libtab) return 'off';
+    if (!this.started) return 'not started';
+    if (jsxHooks.state !== 'hooked') return 'cannot attach: ' + jsxHooks.state;
+    return this.added ? 'added to a game page' : 'ready: open a game page in the Library';
+  },
   add(args) {
     const props = args[1];
     if (!props || !Array.isArray(props.tabs) || typeof props.onShowTab !== 'function' || props.autoFocusContents === undefined) return;
@@ -601,6 +793,7 @@ const libtab = {
     const appId = first && first.content && first.content.props ? first.content.props.appid : undefined;
     if (appId == null) return;
     props.tabs.push({ content: h(NotesTab, { key: `${TAB_ID}-${appId}`, appId: String(appId) }), id: TAB_ID, title: 'Notes' });
+    if (!this.added) { this.added = true; store.emit(); }
   },
   start() { if (this.started) return; this.started = true; jsxHooks.add('libtab', args => this.add(args)); },
   stop() { this.started = false; jsxHooks.remove('libtab'); },
@@ -990,6 +1183,7 @@ function NotesManager() {
   }
   children.push(h(Field, { key: 'libtab', label: 'Notes tab on game pages', description: "Adds a Notes tab to the tab row of a game's library page, next to Achievements. Takes effect the next time a game page opens." },
     h(Toggle, { value: st.libtab, onChange: v => store.saveSettings({ libtab: v }) })));
+  if (SHOW_DIAGNOSTICS && st.libtab) children.push(h(Field, { key: 'libtab-status', label: 'Game page tab status', description: libtab.describe() }));
   children.push(h(Field, { key: 'pill-inline', label: 'Also show a note line under titles', description: 'The older inline note under the game or persona name. List pages (friends, wishlist) always show per-row notes.' },
     h(Toggle, { value: st.inline, onChange: v => store.saveSettings({ inline: v }) })));
   if (store.settingsError) children.push(h(Field, { key: 'pill-err', label: 'Could not save appearance', description: store.settingsError }));
@@ -1071,6 +1265,10 @@ function NotesManager() {
   }
 
   // Storage + diagnostics
+  if (SHOW_DIAGNOSTICS) children.push(h(Field, { key: 'web-status', label: 'Store, community and profile pages', description: webStatusText(info) }));
+  if (SHOW_DIAGNOSTICS) children.push(h(Field, { key: 'pagebridge', label: 'Page bridge for store and community pages (experimental)', description: 'Puts the notes script into store, community and profile pages from here, and answers its requests, when Millennium does not load the page script itself. Applies within a couple of seconds.' },
+    h(Toggle, { value: st.pagebridge, onChange: v => store.saveSettings({ pagebridge: v }) })));
+  if (SHOW_DIAGNOSTICS && st.pagebridge) children.push(h(Field, { key: 'pagebridge-status', label: 'Page bridge status', description: pageBridge.describe() }));
   children.push(h(Field, { key: 'storage', label: 'Notes file', description: info ? `${info.path} (${info.count} notes)` : 'Checking…' }));
   children.push(action({ key: 'reload', label: 'Reload notes', onClick: () => store.load() }));
   if (SHOW_DIAGNOSTICS) {
@@ -1098,13 +1296,15 @@ function setup() {
     libtab,
     libdock,
     urlbar,
+    pageBridge,
     openEditor,
     openColourPicker,
-    dispose() { diag.stop(); libtab.stop(); libdock.stop(); urlbar.stop(); jsxHooks.teardown(); },
+    dispose() { diag.stop(); libtab.stop(); libdock.stop(); urlbar.stop(); pageBridge.stop(); jsxHooks.teardown(); },
   };
   store.load(); // not awaited: a slow backend must not delay the plugin
   libdock.start();
   urlbar.start();
+  pageBridge.start();
   // wait for Steam's services before patching its UI (never blocks the settings page)
   Promise.resolve()
     .then(() => (window.App && typeof window.App.WaitForServicesInitialized === 'function' ? window.App.WaitForServicesInitialized() : null))

@@ -1,6 +1,6 @@
 {
   "name": "more-notes",
-  "version": "3.0.0",
+  "version": "3.9.0",
   "description": "Millennium (Starlight) plugin: private notes on people and games across Steam pages.",
   "private": true,
   "scripts": {
