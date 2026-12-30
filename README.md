@@ -21,8 +21,3 @@ A small handle docked to an edge or corner of a game page or profile. Collapsed,
 
 ## Note length
 A note can hold up to 4000 characters (letters, accents and emoji each count once). Every notes box shows the current count against that maximum.
-
-## Status
-Only stub/fixture tests have run. The `.star` has **not** been built or tried yet: that needs `bun install` and `bun run build` on a real machine, and real-Steam behaviour (the Starlight Lua backend, the `backend.*` calls, the webview script and the page selectors) still needs checking in Steam. MIT licensed.
-=======
->>>>>>> a1d9508f550edc046265281e2c8c9b20cf7aade0
